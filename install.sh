@@ -102,6 +102,12 @@ main() {
   echo "Extracting..."
   tar xzf "${tmpdir}/${archive}" -C "$tmpdir"
 
+  if [ ! -s "${tmpdir}/${BINARY}" ] || [ ! -f "${tmpdir}/${BINARY}" ]; then
+    echo "Error: archive does not contain a nonempty ${BINARY} binary" >&2
+    exit 1
+  fi
+  chmod +x "${tmpdir}/${BINARY}"
+
   echo "Installing to ${INSTALL_DIR}/${BINARY}..."
   mkdir -p "$INSTALL_DIR"
   if [ -w "$INSTALL_DIR" ]; then
@@ -110,7 +116,6 @@ main() {
     echo "(requires sudo)"
     sudo mv "${tmpdir}/${BINARY}" "${INSTALL_DIR}/${BINARY}"
   fi
-  chmod +x "${INSTALL_DIR}/${BINARY}"
 
   echo ""
   echo "Plue CLI ${version} installed to ${INSTALL_DIR}/${BINARY}"
@@ -122,7 +127,11 @@ main() {
 
   # Verify
   if command -v plue > /dev/null 2>&1; then
-    echo "Installed: $(plue --version 2>/dev/null || echo 'OK')"
+    if [ "$(command -v plue)" != "${INSTALL_DIR}/${BINARY}" ]; then
+      echo "Note: $(command -v plue) takes precedence in PATH."
+    else
+      echo "Installed: $(plue --version 2>/dev/null || echo 'OK')"
+    fi
   else
     echo "Note: ${INSTALL_DIR} may not be in your PATH."
     echo "Add it with: export PATH=\"${INSTALL_DIR}:\$PATH\""
