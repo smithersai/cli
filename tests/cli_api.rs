@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 fn plue_cmd() -> Command {
-    cargo_bin_cmd!("plue")
+    let mut cmd = cargo_bin_cmd!("plue");
+    cmd.env_remove("PLUE_TELEMETRY");
+    cmd
 }
 
 fn write_config(config_home: &Path, api_url: &str) {
@@ -211,7 +213,8 @@ fn api_with_custom_header() {
 #[test]
 fn api_invalid_method_fails() {
     let (tmp, cfg_home) = setup_temp_workspace();
-    write_config(&cfg_home, "https://plue.dev/api");
+    let server = Server::new();
+    write_config(&cfg_home, &format!("{}/api", server.url()));
 
     let out = run_plue(&["api", "-X", "CONNECT", "/test"], tmp.path(), &cfg_home);
     assert!(!out.status.success(), "api with invalid method should fail");
@@ -228,8 +231,9 @@ fn api_non_json_response_prints_raw() {
     let (tmp, cfg_home) = setup_temp_workspace();
     write_config(&cfg_home, &format!("{}/api", server.url()));
 
-    let _mock = server
-        .mock("GET", "/api/health")
+    // Health lives at the site root even when API calls use /api.
+    let health = server
+        .mock("GET", "/health")
         .with_status(200)
         .with_header("content-type", "text/plain")
         .with_body("OK")
@@ -241,16 +245,26 @@ fn api_non_json_response_prints_raw() {
         "api with text response should succeed"
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("OK"), "should print raw body: {stdout}");
+    health.assert();
+    assert_eq!(stdout, "OK");
 }
 
 #[test]
 fn api_requires_auth() {
     let (tmp, cfg_home) = setup_temp_workspace();
-    // No config written — no token
+    // Use neither a public endpoint nor credentials from the developer machine.
+    let server = Server::new();
+    fs::create_dir_all(cfg_home.join("plue")).unwrap();
+    fs::write(
+        cfg_home.join("plue/config.yml"),
+        format!("api_url: {}/api\n", server.url()),
+    )
+    .unwrap();
 
     let out = plue_cmd()
         .args(["api", "/user"])
+        .env_remove("PLUE_TOKEN")
+        .env("PLUE_TEST_CREDENTIAL_STORE_FILE", tmp.path().join("store"))
         .current_dir(tmp.path())
         .env("XDG_CONFIG_HOME", &cfg_home)
         .env("HOME", &cfg_home)
@@ -373,4 +387,39 @@ fn api_multiple_fields_create_json_body() {
         "api POST with multiple fields should succeed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[test]
+fn interrupted_response_is_not_an_empty_success() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let (tmp, cfg_home) = setup_temp_workspace();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    write_config(
+        &cfg_home,
+        &format!("http://{}/api", listener.local_addr().unwrap()),
+    );
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0; 1024];
+        while !request.ends_with(b"\r\n\r\n") {
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0 && request.len() < 8192);
+            request.extend_from_slice(&buf[..n]);
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\nConnection: close\r\n\r\npartial")
+            .unwrap();
+    });
+    let out = run_plue(&["api", "/test"], tmp.path(), &cfg_home);
+    assert!(!out.status.success());
+    server.join().unwrap();
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("failed to read API response body"));
 }

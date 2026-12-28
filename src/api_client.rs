@@ -1155,7 +1155,7 @@ impl ApiClient {
             .iter()
             .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
             .collect();
-        let body_str = resp.text().unwrap_or_default();
+        let body_str = resp.text().context("failed to read API response body")?;
         Ok(RawApiResponse {
             status,
             headers: res_headers,

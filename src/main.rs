@@ -8,7 +8,7 @@ pub use plue::output;
 pub use plue::types;
 
 use anyhow::Result;
-use clap::{CommandFactory, Parser};
+use clap::{CommandFactory, FromArgMatches, Parser};
 use commands::Commands;
 use output::OutputArgs;
 
@@ -24,19 +24,21 @@ pub struct Cli {
 }
 
 fn main() -> Result<()> {
-    // Use try_parse so we can intercept --help and apply --toon/--json formatting.
-    match Cli::try_parse() {
-        Ok(cli) => {
+    // Capture only the top-level name recognized by clap, before consuming
+    // the parsed command. Help and parser errors never enter reporting.
+    let parsed = Cli::command().try_get_matches().and_then(|mut matches| {
+        let name = matches.subcommand_name().unwrap_or("unknown").to_owned();
+        Cli::from_arg_matches_mut(&mut matches).map(|cli| (cli, name))
+    });
+    match parsed {
+        Ok((cli, name)) => {
             let format = cli.output.format();
             let result = commands::run(cli.command, format);
-            if let Err(ref e) = result {
-                // Best-effort error reporting — never interfere with normal error display.
-                if let Ok(cfg) = plue::config::Config::load() {
-                    plue::telemetry::report_error(
-                        &cfg,
-                        e,
-                        &std::env::args().collect::<Vec<_>>().join(" "),
-                    );
+            if let Err(ref error) = result {
+                if plue::telemetry::enabled() {
+                    if let Ok(config) = plue::config::Config::load() {
+                        plue::telemetry::report_error(&config, error, &name);
+                    }
                 }
             }
             result
