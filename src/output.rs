@@ -103,24 +103,22 @@ fn render_toon_value<T: Serialize>(value: &T, fields: Option<&str>) -> String {
 /// - Arrays of objects produce one TOON line per element
 /// - Optional field projection filters which keys are emitted
 pub fn to_toon(value: &Value, fields: Option<&[String]>) -> String {
-    let value = if let Some(fields) = fields {
-        if fields.is_empty() {
-            value.clone()
-        } else {
-            filter_fields_vec(value, fields)
-        }
+    let projected;
+    let value = if let Some(fields) = fields.filter(|fields| !fields.is_empty()) {
+        projected = filter_fields_vec(value, fields);
+        &projected
     } else {
-        value.clone()
+        value
     };
 
-    match &value {
+    match value {
         Value::Array(items) => items
             .iter()
             .map(|item| toon_encode_object(item, ""))
             .collect::<Vec<_>>()
             .join("\n"),
-        Value::Object(_) => toon_encode_object(&value, ""),
-        _ => toon_encode_scalar(&value),
+        Value::Object(_) => toon_encode_object(value, ""),
+        _ => toon_encode_scalar(value),
     }
 }
 
@@ -289,6 +287,13 @@ mod tests {
     }
 
     // ===== filter_fields tests =====
+
+    #[test]
+    fn empty_toon_projection_keeps_all_fields() {
+        let value = json!([{"author": {"login": "ari"}, "number": 7}]);
+        assert_eq!(to_toon(&value, Some(&[])), "author.login:ari number:7");
+        assert_eq!(to_toon(&value, None), "author.login:ari number:7");
+    }
 
     #[test]
     fn filter_fields_object() {
