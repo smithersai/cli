@@ -5,10 +5,10 @@
 #   curl -fsSL https://plue.dev/install.sh | bash
 #
 # Install specific version:
-#   PLUE_VERSION=v0.1.0 curl -fsSL https://plue.dev/install.sh | bash
+#   curl -fsSL https://plue.dev/install.sh | PLUE_VERSION=v0.1.0 bash
 #
 # Install to custom directory:
-#   PLUE_INSTALL_DIR=~/.local/bin curl -fsSL https://plue.dev/install.sh | bash
+#   curl -fsSL https://plue.dev/install.sh | PLUE_INSTALL_DIR="$HOME/.local/bin" bash
 #
 set -euo pipefail
 
