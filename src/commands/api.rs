@@ -15,13 +15,30 @@ pub struct ApiArgs {
     /// API endpoint path (e.g. /repos/owner/name)
     endpoint: String,
 
-    /// Add a typed request body field (key=value). Repeat for multiple fields.
+    /// Add a body field (key=value). Values parse as JSON, falling back to plain text.
+    /// Repeat for multiple fields. Quote JSON strings explicitly, e.g. -f 'code="42"'.
     #[arg(short = 'f', long = "field")]
     fields: Vec<String>,
 
     /// Add a request header (key:value). Repeat for multiple headers.
     #[arg(short = 'H', long = "header")]
     headers: Vec<String>,
+}
+
+fn request_body(fields: &[String]) -> Result<Option<serde_json::Value>> {
+    if fields.is_empty() {
+        return Ok(None);
+    }
+
+    let mut body = serde_json::Map::new();
+    for field in fields {
+        let (key, raw) = field
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("field must be in key=value format: {field}"))?;
+        let value = serde_json::from_str(raw).unwrap_or_else(|_| serde_json::Value::from(raw));
+        body.insert(key.to_owned(), value);
+    }
+    Ok(Some(serde_json::Value::Object(body)))
 }
 
 pub fn run(args: ApiArgs, format: OutputFormat) -> Result<()> {
@@ -39,22 +56,7 @@ pub fn run(args: ApiArgs, format: OutputFormat) -> Result<()> {
         anyhow::bail!("endpoint must begin with '/'");
     }
 
-    // Parse -F key=value fields into JSON body
-    let body = if args.fields.is_empty() {
-        None
-    } else {
-        let mut map = serde_json::Map::new();
-        for field in &args.fields {
-            let (key, value) = field
-                .split_once('=')
-                .ok_or_else(|| anyhow::anyhow!("field must be in key=value format: {field}"))?;
-            map.insert(
-                key.to_string(),
-                serde_json::Value::String(value.to_string()),
-            );
-        }
-        Some(serde_json::Value::Object(map))
-    };
+    let body = request_body(&args.fields)?;
 
     // Parse -H key:value headers
     let extra_headers: Vec<(String, String)> = args
@@ -92,6 +94,26 @@ pub fn run(args: ApiArgs, format: OutputFormat) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_fields_retain_json_types_and_plain_text() {
+        let fields = [
+            "enabled=false",
+            "count=42",
+            "name=a=b",
+            r#"code="42""#,
+            "tags=[1,2]",
+            "empty=",
+        ];
+        let body = request_body(&fields.map(String::from)).unwrap();
+        assert_eq!(
+            body,
+            Some(serde_json::json!({
+                "enabled": false, "count": 42, "name": "a=b", "code": "42", "tags": [1, 2], "empty": ""
+            }))
+        );
+        assert_eq!(request_body(&[]).unwrap(), None);
+    }
 
     #[test]
     fn rejects_invalid_method() {
