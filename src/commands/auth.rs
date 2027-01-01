@@ -1,4 +1,4 @@
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read};
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
@@ -68,6 +68,9 @@ pub fn run(args: AuthArgs, format: OutputFormat) -> Result<()> {
 }
 
 fn run_login_interactive(insecure_storage: bool, hostname: Option<String>) -> Result<()> {
+    if !io::stdin().is_terminal() {
+        bail!("interactive login requires a terminal. Use --with-token to read from stdin.");
+    }
     let config = Config::load_raw().unwrap_or_default();
     let host = hostname.clone().unwrap_or_else(|| config.host());
     let api_url = config.api_url.clone();

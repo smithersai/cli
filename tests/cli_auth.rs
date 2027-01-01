@@ -8,7 +8,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::TempDir;
 
 fn plue_cmd() -> Command {
-    cargo_bin_cmd!("plue")
+    let mut cmd = cargo_bin_cmd!("plue");
+    // HOME alone does not isolate the OS keychain. Every command runs inside
+    // its test's temporary directory, where this relative path is private.
+    cmd.env("PLUE_TEST_CREDENTIAL_STORE_FILE", "test-credentials.json")
+        .env_remove("PLUE_TOKEN");
+    cmd
 }
 
 fn setup_temp_workspace() -> (TempDir, PathBuf) {
@@ -270,11 +275,12 @@ fn auth_login_with_token_defaults_to_keyring_storage() {
 }
 
 #[test]
-fn auth_login_without_token_flag_errors() {
+fn auth_login_without_a_terminal_explains_how_to_use_stdin() {
     let (tmp, cfg_home) = setup_temp_workspace();
 
     let output = plue_cmd()
         .args(["auth", "login"])
+        .timeout(std::time::Duration::from_secs(5))
         .env("XDG_CONFIG_HOME", &cfg_home)
         .env("HOME", &cfg_home)
         .current_dir(tmp.path())
@@ -284,9 +290,10 @@ fn auth_login_without_token_flag_errors() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("interactive") || stderr.contains("not yet implemented"),
+        stderr.contains("interactive") && stderr.contains("--with-token"),
         "stderr: {stderr}"
     );
+    assert!(!stderr.contains("Opening browser"), "stderr: {stderr}");
 }
 
 // ---------------------------------------------------------------------------

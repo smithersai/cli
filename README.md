@@ -4,6 +4,10 @@ Plue is a command-line client for the Plue API and jj workspaces. Run
 `plue --help` for the available commands or `plue repo --help` for repository
 operations. A local build uses `cargo build --bin plue`.
 
+Run `plue auth login` in a terminal for browser sign-in. With redirected
+standard input, pass `--with-token` to read a token from stdin. Without
+that flag the command exits before opening a browser.
+
 ## Review and land a specific revision
 
 Run `plue land view 42 -R alice/demo` to see each change's current commit
