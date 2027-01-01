@@ -4,6 +4,28 @@ Plue is a command-line client for the Plue API and jj workspaces. Run
 `plue --help` for the available commands or `plue repo --help` for repository
 operations. A local build uses `cargo build --bin plue`.
 
+## Review and land a specific revision
+
+Run `plue land view 42 -R alice/demo` to see each change's current commit
+and the commit each review covers. Add `--json` for `changes[].commit_id`
+and `reviews[].commit_id`. Older servers may omit a commit ID. The text
+view then shows `unknown`. If a page fails, IDs repeat, or the reported
+total changes while reading, the command exits with an error and prints
+no partial view. Run it again to fetch the history from the start.
+
+When upgrading from v0.1.0, update scripts to pass `--commit-id` for
+every review and merge. Save the full commit ID of the revision you
+inspected. Use that same ID for the actions you intend to take.
+
+```sh
+plue land review 42 -R alice/demo --approve --commit-id "$reviewed_commit"
+plue land merge 42 -R alice/demo --commit-id "$reviewed_commit"
+```
+
+If the head moves, inspect the new revision before choosing a new ID.
+If the server does not confirm the reviewed commit, check `land view`
+before submitting another review. A queued merge still needs to finish.
+
 ## Error reporting
 
 Remote error reports are **off by default**. To opt in for one invocation, set

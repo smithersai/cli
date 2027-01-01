@@ -346,29 +346,48 @@ fn land_list_toon_output() {
     list_mock.assert();
 }
 
+fn mock_landing_view(server: &mut Server) -> [mockito::Mock; 4] {
+    let landing = server
+        .mock("GET", "/api/repos/alice/demo/landings/42")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            r#"{"number":42,"title":"Demo","body":"body","state":"open","author":{"id":1,"login":"alice"},"change_ids":["k1","k2"],"target_bookmark":"main","conflict_status":"clean","stack_size":2,"created_at":"2026-02-19T00:00:00Z","updated_at":"2026-02-19T00:00:00Z"}"#,
+        )
+        .create();
+    let changes = server
+        .mock("GET", "/api/repos/alice/demo/landings/42/changes")
+        .match_query("page=1&per_page=100")
+        .with_header("Link", "</changes?page=2&per_page=100>; rel=\"next\"")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            r#"[{"id":1,"landing_request_id":42,"change_id":"k1","commit_id":"head-b","position_in_stack":1,"created_at":"2026-02-19T00:00:00Z"}]"#,
+        )
+        .create();
+    let next_changes = server
+        .mock("GET", "/api/repos/alice/demo/landings/42/changes")
+        .match_query("page=2&per_page=100")
+        .with_body(
+            r#"[{"id":2,"landing_request_id":42,"change_id":"k2","commit_id":"head-c","position_in_stack":2,"created_at":"2026-02-19T00:00:00Z"}]"#,
+        )
+        .create();
+    let conflicts = server
+        .mock("GET", "/api/repos/alice/demo/landings/42/conflicts")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"conflict_status":"clean","has_conflicts":false,"conflicts_by_change":{}}"#)
+        .create();
+    [landing, changes, next_changes, conflicts]
+}
+
 #[test]
 fn land_view_fetches_details_changes_reviews_and_conflicts() {
     let mut server = Server::new();
     let (tmp, cfg_home) = setup_temp_workspace();
     write_config(&cfg_home, &format!("{}/api", server.url()));
 
-    let _landing = server
-        .mock("GET", "/api/repos/alice/demo/landings/42")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(
-            r#"{"number":42,"title":"Demo","body":"body","state":"open","author":{"id":1,"login":"alice"},"change_ids":["k1"],"target_bookmark":"main","conflict_status":"clean","stack_size":1,"created_at":"2026-02-19T00:00:00Z","updated_at":"2026-02-19T00:00:00Z"}"#,
-        )
-        .create();
-    let _changes = server
-        .mock("GET", "/api/repos/alice/demo/landings/42/changes")
-        .match_query(Matcher::Any)
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(
-            r#"[{"id":1,"landing_request_id":42,"change_id":"k1","position_in_stack":1,"created_at":"2026-02-19T00:00:00Z"}]"#,
-        )
-        .create();
+    let _view = mock_landing_view(&mut server);
     let _reviews = server
         .mock("GET", "/api/repos/alice/demo/landings/42/reviews")
         .match_query(Matcher::Any)
@@ -378,13 +397,6 @@ fn land_view_fetches_details_changes_reviews_and_conflicts() {
             r#"[{"id":1,"landing_request_id":42,"reviewer_id":2,"type":"comment","body":"LGTM","state":"submitted","created_at":"2026-02-19T00:00:00Z","updated_at":"2026-02-19T00:00:00Z"}]"#,
         )
         .create();
-    let _conflicts = server
-        .mock("GET", "/api/repos/alice/demo/landings/42/conflicts")
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(r#"{"conflict_status":"clean","has_conflicts":false,"conflicts_by_change":{}}"#)
-        .create();
-
     let out = run_plue(
         &["land", "view", "42", "-R", "alice/demo"],
         tmp.path(),
@@ -400,6 +412,112 @@ fn land_view_fetches_details_changes_reviews_and_conflicts() {
     assert!(stdout.contains("Demo"), "stdout: {stdout}");
     assert!(stdout.contains("k1"), "stdout: {stdout}");
     assert!(stdout.contains("LGTM"), "stdout: {stdout}");
+    assert!(stdout.contains("commit unknown"), "stdout: {stdout}");
+}
+
+fn review(id: i64) -> serde_json::Value {
+    serde_json::json!({
+        "id": id, "landing_request_id": 42, "reviewer_id": (id != 50).then_some(2),
+        "type": if id == 101 { "request_changes" } else { "approve" },
+        "body": format!("review {id}"), "state": "submitted", "commit_id": "reviewed-a",
+        "created_at": "2026-02-19T00:00:00Z", "updated_at": "2026-02-19T00:00:00Z"
+    })
+}
+
+fn view_review_pages(
+    json: bool,
+    status: usize,
+    second_page: &[serde_json::Value],
+    second_total: &str,
+) -> std::process::Output {
+    let mut server = Server::new();
+    let (tmp, cfg_home) = setup_temp_workspace();
+    write_config(&cfg_home, &format!("{}/api", server.url()));
+    let _view = mock_landing_view(&mut server);
+    let reviews = "/api/repos/alice/demo/landings/42/reviews";
+    let first = server
+        .mock("GET", reviews)
+        .match_query("page=1&per_page=100")
+        .with_header("X-Total-Count", "101")
+        .with_header("Link", "</reviews?page=2&per_page=100>; rel=\"next\"")
+        .with_body(serde_json::to_string(&(1..=100).map(review).collect::<Vec<_>>()).unwrap())
+        .create();
+    let second = server
+        .mock("GET", reviews)
+        .match_query("page=2&per_page=100")
+        .with_header("X-Total-Count", second_total)
+        .with_status(status)
+        .with_body(serde_json::to_string(second_page).unwrap())
+        .create();
+    let mut args = vec!["land", "view", "42", "-R", "alice/demo"];
+    if json {
+        args.push("--json");
+    }
+    let out = run_plue(&args, tmp.path(), &cfg_home);
+    first.assert();
+    second.assert();
+    out
+}
+
+#[test]
+fn land_view_includes_review_101_and_preserves_each_revision() {
+    for json in [false, true] {
+        let out = view_review_pages(json, 200, &[review(101)], "101");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if json {
+            let payload: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(payload["changes"][0]["commit_id"], "head-b");
+            assert_eq!(payload["changes"][1]["commit_id"], "head-c");
+            let expected: Vec<_> = (1..=101).map(review).collect();
+            assert_eq!(payload["reviews"].as_array().unwrap(), &expected);
+        } else {
+            let stdout = String::from_utf8(out.stdout).unwrap();
+            assert!(stdout.contains("commit head-b"));
+            assert!(stdout.contains("request_changes (commit reviewed-a): review 101"));
+        }
+    }
+}
+
+#[test]
+fn land_view_never_prints_partial_or_inconsistent_history() {
+    for json in [false, true] {
+        for (status, rows, total) in [
+            (503, vec![], "101"),
+            (200, vec![], "101"),
+            (200, vec![review(100)], "101"),
+            (200, vec![review(101), review(102)], "102"),
+        ] {
+            let out = view_review_pages(json, status, &rows, total);
+            assert!(!out.status.success());
+            assert!(out.stdout.is_empty());
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains("incomplete landing review history"),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn land_writes_require_an_explicit_nonblank_commit() {
+    let (tmp, cfg_home) = setup_temp_workspace();
+    for command in ["review", "merge"] {
+        for suffix in [vec![], vec!["--commit-id", "  "]] {
+            let mut args = vec!["land", command, "42", "-R", "alice/demo"];
+            if command == "review" {
+                args.push("--approve");
+            }
+            args.extend(suffix);
+            let out = run_plue(&args, tmp.path(), &cfg_home);
+            assert_eq!(out.status.code(), Some(2));
+            assert!(String::from_utf8_lossy(&out.stderr).contains("--commit-id"));
+        }
+    }
 }
 
 #[test]
@@ -410,14 +528,15 @@ fn land_review_approve_posts_review_type() {
 
     let review_mock = server
         .mock("POST", "/api/repos/alice/demo/landings/42/reviews")
-        .match_body(Matcher::PartialJson(serde_json::json!({
+        .match_body(Matcher::Json(serde_json::json!({
             "type": "approve",
+            "commit_id": "reviewed-a",
             "body": "LGTM"
         })))
         .with_status(201)
         .with_header("content-type", "application/json")
         .with_body(
-            r#"{"id":1,"landing_request_id":42,"reviewer_id":2,"type":"approve","body":"LGTM","state":"submitted","created_at":"2026-02-19T00:00:00Z","updated_at":"2026-02-19T00:00:00Z"}"#,
+            r#"{"id":1,"landing_request_id":42,"reviewer_id":2,"type":"approve","body":"LGTM","commit_id":"reviewed-a","state":"submitted","created_at":"2026-02-19T00:00:00Z","updated_at":"2026-02-19T00:00:00Z"}"#,
         )
         .create();
 
@@ -429,6 +548,8 @@ fn land_review_approve_posts_review_type() {
             "-R",
             "alice/demo",
             "--approve",
+            "--commit-id",
+            "reviewed-a",
             "--body",
             "LGTM",
         ],
@@ -445,6 +566,47 @@ fn land_review_approve_posts_review_type() {
 }
 
 #[test]
+fn land_review_rejects_confirmation_for_a_different_commit() {
+    let mut server = Server::new();
+    let (tmp, cfg_home) = setup_temp_workspace();
+    write_config(&cfg_home, &format!("{}/api", server.url()));
+    let mut response = review(1);
+    response["commit_id"] = serde_json::json!("head-b");
+    let submitted = server
+        .mock("POST", "/api/repos/alice/demo/landings/42/reviews")
+        .match_body(Matcher::PartialJson(serde_json::json!({
+            "commit_id": "reviewed-a"
+        })))
+        .with_status(201)
+        .with_body(response.to_string())
+        .create();
+    let out = run_plue(
+        &[
+            "land",
+            "review",
+            "42",
+            "-R",
+            "alice/demo",
+            "--approve",
+            "--commit-id",
+            "reviewed-a",
+            "--json",
+        ],
+        tmp.path(),
+        &cfg_home,
+    );
+
+    submitted.assert();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("check land view before retrying"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn land_merge_calls_land_endpoint() {
     let mut server = Server::new();
     let (tmp, cfg_home) = setup_temp_workspace();
@@ -452,6 +614,7 @@ fn land_merge_calls_land_endpoint() {
 
     let merge_mock = server
         .mock("PUT", "/api/repos/alice/demo/landings/42/land")
+        .match_body(Matcher::Json(serde_json::json!({"commit_id": "reviewed-a"})))
         .with_status(200)
         .with_header("content-type", "application/json")
         .with_body(
@@ -460,7 +623,15 @@ fn land_merge_calls_land_endpoint() {
         .create();
 
     let out = run_plue(
-        &["land", "merge", "42", "-R", "alice/demo"],
+        &[
+            "land",
+            "merge",
+            "42",
+            "-R",
+            "alice/demo",
+            "--commit-id",
+            "reviewed-a",
+        ],
         tmp.path(),
         &cfg_home,
     );
@@ -592,7 +763,15 @@ fn land_merge_not_found_shows_friendly_message() {
         .create();
 
     let out = run_plue(
-        &["land", "merge", "42", "-R", "alice/demo"],
+        &[
+            "land",
+            "merge",
+            "42",
+            "-R",
+            "alice/demo",
+            "--commit-id",
+            "reviewed-a",
+        ],
         tmp.path(),
         &cfg_home,
     );
@@ -611,19 +790,31 @@ fn land_merge_conflict_shows_actionable_message() {
     let (tmp, cfg_home) = setup_temp_workspace();
     write_config(&cfg_home, &format!("{}/api", server.url()));
 
-    let _merge_mock = server
+    let merge_mock = server
         .mock("PUT", "/api/repos/alice/demo/landings/42/land")
+        .match_body(Matcher::Json(
+            serde_json::json!({"commit_id": "reviewed-a"}),
+        ))
         .with_status(409)
         .with_header("content-type", "application/json")
         .with_body(r#"{"message":"landing request is not open"}"#)
         .create();
 
     let out = run_plue(
-        &["land", "merge", "42", "-R", "alice/demo"],
+        &[
+            "land",
+            "merge",
+            "42",
+            "-R",
+            "alice/demo",
+            "--commit-id",
+            "reviewed-a",
+        ],
         tmp.path(),
         &cfg_home,
     );
 
+    merge_mock.assert();
     assert!(!out.status.success(), "expected failure");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(

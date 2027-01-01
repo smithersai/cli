@@ -1,6 +1,7 @@
+use std::collections::HashSet;
 use std::fmt;
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use reqwest::blocking::{RequestBuilder, Response};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
@@ -82,6 +83,7 @@ pub struct CreateLandingReviewInput {
     #[serde(rename = "type")]
     pub review_type: String,
     pub body: String,
+    pub commit_id: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -260,6 +262,63 @@ impl ApiClient {
         Self::decode_response(resp)
     }
 
+    // Both landing collections use numbered pages. Keep requests on the configured
+    // API host even when a proxy rewrites the URLs in the Link header.
+    fn landing_pages<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        id: impl Fn(&T) -> i64,
+    ) -> Result<Vec<T>> {
+        const PER_PAGE: usize = 100;
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+        let mut total = None;
+        let mut page = 1;
+        loop {
+            let resp = self
+                .with_auth(self.client.get(url))
+                .query(&[("page", page), ("per_page", PER_PAGE)])
+                .send()
+                .with_context(|| format!("failed to fetch page {page}"))?;
+            let headers = resp.headers().clone();
+            let rows: Vec<T> = Self::decode_response(resp)
+                .with_context(|| format!("failed to read page {page}"))?;
+            if let Some(value) = headers.get("X-Total-Count") {
+                let count = value
+                    .to_str()?
+                    .parse::<usize>()
+                    .context("invalid X-Total-Count")?;
+                ensure!(
+                    *total.get_or_insert(count) == count,
+                    "total changed on page {page}"
+                );
+            }
+            let next = headers.get_all("link").iter().any(|value| {
+                let link = value.to_str().unwrap_or_default();
+                link.contains("rel=\"next\"") || link.contains("rel=next")
+            });
+            let size = rows.len();
+            for row in rows {
+                ensure!(seen.insert(id(&row)), "duplicate record on page {page}");
+                items.push(row);
+            }
+            if let Some(count) = total {
+                ensure!(
+                    items.len() <= count,
+                    "more records than advertised on page {page}"
+                );
+                if items.len() == count {
+                    ensure!(!next, "unexpected next page after {count} records");
+                    return Ok(items);
+                }
+            } else if !next && size < PER_PAGE {
+                return Ok(items);
+            }
+            ensure!(size > 0, "empty page {page} before the end");
+            page += 1;
+        }
+    }
+
     pub fn list_landing_reviews(
         &self,
         owner: &str,
@@ -270,12 +329,8 @@ impl ApiClient {
             "{}/repos/{owner}/{repo}/landings/{number}/reviews",
             self.base_url
         );
-        let resp = self
-            .with_auth(self.client.get(&url))
-            .query(&[("page", 1), ("per_page", 100)])
-            .send()
-            .context("failed to connect to Plue API")?;
-        Self::decode_response(resp)
+        self.landing_pages(&url, |review: &LandingRequestReview| review.id)
+            .context("incomplete landing review history, rerun land view")
     }
 
     pub fn create_landing_review(
@@ -307,12 +362,8 @@ impl ApiClient {
             "{}/repos/{owner}/{repo}/landings/{number}/changes",
             self.base_url
         );
-        let resp = self
-            .with_auth(self.client.get(&url))
-            .query(&[("page", 1), ("per_page", 100)])
-            .send()
-            .context("failed to connect to Plue API")?;
-        Self::decode_response(resp)
+        self.landing_pages(&url, |change: &LandingRequestChange| change.id)
+            .context("incomplete landing changes, rerun land view")
     }
 
     pub fn get_landing_conflicts(
@@ -337,6 +388,7 @@ impl ApiClient {
         owner: &str,
         repo: &str,
         number: i64,
+        commit_id: &str,
     ) -> Result<LandingRequestResponse> {
         let url = format!(
             "{}/repos/{owner}/{repo}/landings/{number}/land",
@@ -344,9 +396,7 @@ impl ApiClient {
         );
         let resp = self
             .with_auth(self.client.put(&url))
-            // Some edge proxies reject body-less write verbs.
-            .header("Content-Type", "application/json")
-            .body("{}")
+            .json(&serde_json::json!({ "commit_id": commit_id }))
             .send()
             .context("failed to connect to Plue API")?;
         Self::decode_response(resp)

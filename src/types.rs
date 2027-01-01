@@ -135,7 +135,9 @@ pub struct LandingRequestResponse {
 pub struct LandingRequestReview {
     pub id: i64,
     pub landing_request_id: i64,
-    pub reviewer_id: i64,
+    pub reviewer_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_id: Option<String>,
     #[serde(rename = "type")]
     pub review_type: String,
     pub body: String,
@@ -150,6 +152,8 @@ pub struct LandingRequestChange {
     pub id: i64,
     pub landing_request_id: i64,
     pub change_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_id: Option<String>,
     pub position_in_stack: i64,
     pub created_at: String,
 }

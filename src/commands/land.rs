@@ -84,6 +84,9 @@ struct ViewArgs {
 struct ReviewArgs {
     /// Landing request number
     number: i64,
+    /// Exact commit ID you reviewed, as shown by land view
+    #[arg(long, value_parser = parse_commit_id)]
+    commit_id: String,
     /// Repository in owner/repo format
     #[arg(short = 'R', long = "repo")]
     repo: Option<String>,
@@ -105,9 +108,19 @@ struct ReviewArgs {
 struct MergeArgs {
     /// Landing request number
     number: i64,
+    /// Exact commit ID you intend to land, as shown by land view
+    #[arg(long, value_parser = parse_commit_id)]
+    commit_id: String,
     /// Repository in owner/repo format
     #[arg(short = 'R', long = "repo")]
     repo: Option<String>,
+}
+
+fn parse_commit_id(value: &str) -> Result<String, String> {
+    if value.is_empty() || value.contains(char::is_whitespace) {
+        return Err("expected a commit ID from land view".to_string());
+    }
+    Ok(value.to_string())
 }
 
 #[derive(Args)]
@@ -261,15 +274,18 @@ fn run_view(args: &ViewArgs, format: OutputFormat) -> Result<()> {
             println!("Changes:");
             for change in &changes {
                 println!(
-                    "  - {} (position {})",
-                    change.change_id, change.position_in_stack
+                    "  - {} (position {}, commit {})",
+                    change.change_id,
+                    change.position_in_stack,
+                    change.commit_id.as_deref().unwrap_or("unknown")
                 );
             }
             println!("Reviews:");
             for review in &reviews {
                 println!(
-                    "  - {}: {}",
+                    "  - {} (commit {}): {}",
                     review.review_type,
+                    review.commit_id.as_deref().unwrap_or("unknown"),
                     if review.body.is_empty() {
                         "(no body)"
                     } else {
@@ -309,8 +325,12 @@ fn run_review(args: &ReviewArgs, format: OutputFormat) -> Result<()> {
         &CreateLandingReviewInput {
             review_type: mode.to_string(),
             body: args.body.clone().unwrap_or_default(),
+            commit_id: args.commit_id.clone(),
         },
     )?;
+    if created.commit_id.as_deref() != Some(args.commit_id.as_str()) {
+        bail!("server did not confirm the reviewed commit, check land view before retrying");
+    }
 
     match format {
         OutputFormat::Json { .. } => println!("{}", serde_json::to_string_pretty(&created)?),
@@ -319,8 +339,8 @@ fn run_review(args: &ReviewArgs, format: OutputFormat) -> Result<()> {
         }
         OutputFormat::Table => {
             println!(
-                "Submitted {} review on landing #{}",
-                created.review_type, args.number
+                "Submitted {} review on landing #{} at commit {}",
+                created.review_type, args.number, args.commit_id
             );
         }
     }
@@ -332,32 +352,33 @@ fn run_merge(args: &MergeArgs, format: OutputFormat) -> Result<()> {
     let repo = resolve_repo_ref(&cwd, args.repo.as_deref())?;
     let config = Config::load()?;
     let client = ApiClient::from_config(&config)?;
-    let merged = match client.land_landing_request(&repo.owner, &repo.repo, args.number) {
-        Ok(merged) => merged,
-        Err(err) => {
-            if let Some(api_err) = err.downcast_ref::<ApiError>() {
-                match api_err.status {
-                    404 => bail!("landing request #{} was not found", args.number),
-                    409 => {
-                        let details = api_err.message.trim();
-                        if details.is_empty() {
+    let merged =
+        match client.land_landing_request(&repo.owner, &repo.repo, args.number, &args.commit_id) {
+            Ok(merged) => merged,
+            Err(err) => {
+                if let Some(api_err) = err.downcast_ref::<ApiError>() {
+                    match api_err.status {
+                        404 => bail!("landing request #{} was not found", args.number),
+                        409 => {
+                            let details = api_err.message.trim();
+                            if details.is_empty() {
+                                bail!(
+                                    "landing request #{} cannot be merged right now",
+                                    args.number
+                                );
+                            }
                             bail!(
-                                "landing request #{} cannot be merged right now",
-                                args.number
+                                "landing request #{} cannot be merged right now: {}",
+                                args.number,
+                                details
                             );
                         }
-                        bail!(
-                            "landing request #{} cannot be merged right now: {}",
-                            args.number,
-                            details
-                        );
+                        _ => {}
                     }
-                    _ => {}
                 }
+                return Err(err);
             }
-            return Err(err);
-        }
-    };
+        };
 
     match format {
         OutputFormat::Json { .. } => println!("{}", serde_json::to_string_pretty(&merged)?),
